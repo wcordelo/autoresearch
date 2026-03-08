@@ -27,6 +27,30 @@ def verify_macos_env():
 
 verify_macos_env()
 
+# Device detection: MPS > CUDA > CPU
+def get_device():
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    elif torch.cuda.is_available():
+        return torch.device("cuda")
+    else:
+        return torch.device("cpu")
+
+DEVICE = get_device()
+print(f"Using device: {DEVICE}")
+
+# Flash attention: use kernels on CUDA, fall back to PyTorch SDPA on MPS/CPU
+if DEVICE.type == "cuda":
+    from kernels import get_kernel
+    cap = torch.cuda.get_device_capability()
+    # varunneal's FA3 is Hopper only, use kernels-community on non-Hopper GPUs
+    repo = "varunneal/flash-attention-3" if cap == (9, 0) else "kernels-community/flash-attn3"
+    fa3 = get_kernel(repo).flash_attn_interface
+else:
+    # Use PyTorch's scaled_dot_product_attention on MPS/CPU
+    fa3 = None
+    print("Using PyTorch SDPA (MPS/CPU fallback)")
+
 from prepare import MAX_SEQ_LEN, TIME_BUDGET, Tokenizer, make_dataloader, evaluate_bpb
 
 # ---------------------------------------------------------------------------
@@ -605,14 +629,14 @@ smooth_train_loss = 0
 total_training_time = 0
 step = 0
 
-def sync_device(device_type):
+def sync_device():
     if device_type == "cuda":
         torch.cuda.synchronize()
     elif device_type == "mps":
         torch.mps.synchronize()
 
 while True:
-    sync_device(device_type)
+    sync_device()
     t0 = time.time()
     for micro_step in range(grad_accum_steps):
         with autocast_ctx:
@@ -642,7 +666,7 @@ while True:
         print("FAIL")
         exit(1)
 
-    sync_device(device_type)
+    sync_device()
     t1 = time.time()
     dt = t1 - t0
 
